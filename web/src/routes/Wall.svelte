@@ -15,6 +15,7 @@
   import { install } from '../lib/install.svelte';
   import { href } from '../lib/router.svelte';
   import { hold } from '../lib/activity';
+  import { claimQueue, fromQueued, newQueueId, queue } from '../lib/queue';
   import { canRetry, mimeOf, retriesItself, uploadFile, type UploadState } from '../lib/upload';
   import { collectMedia, zipFiles, zipMedia, type ZipProgress } from '../lib/zip';
 
@@ -39,6 +40,12 @@
     duplicate?: boolean;
     /** The same file was picked again on this page, so it isn't sent twice. */
     repeat?: boolean;
+    /** The name it's sent under, as it was when the file was picked. */
+    uploader: string | null;
+    /** Its entry in this browser's saved queue, while it's kept there to carry on after a reload. */
+    qid?: string;
+    /** Taken back up from the saved queue after it was started, so the server's usage at load already counts it. */
+    serverCounted?: boolean;
   }
 
   /** Files sent at once. More helps lots of small photos; the phone's upload speed is shared between them anyway. */
@@ -95,6 +102,8 @@
   /** Each unfinished upload's progress, kept out of the reactive jobs so a retry can carry on from it. */
   const progressOf = new Map<number, UploadState>();
   let showDone = $state(false);
+  /** How many uploads were taken back up from an earlier visit, to say so in the upload list. */
+  let resumed = $state(0);
 
   let uploader = $state(safeGet(() => localStorage, nameKey) ?? '');
   let askName = $state(false);
@@ -124,7 +133,8 @@
 
   // Per-guest limits: what the server counted at load, plus everything queued or sent from this page since. A file the
   // guest deleted no longer counts, as the server forgets it too.
-  const counts = (j: Job) => j.status !== 'error' && !j.duplicate && !j.repeat && !j.deleted;
+  // One taken back up from an earlier visit after it started is in the server's count already.
+  const counts = (j: Job) => j.status !== 'error' && !j.duplicate && !j.repeat && !j.deleted && !j.serverCounted;
   const limits = $derived.by(() => {
     if (!event?.usage) return null;
     const mine = jobs.filter(counts);
@@ -188,8 +198,9 @@
         clearInterval(poll);
         poll = setInterval(refresh, 20_000);
       }
-      // Files held back while the PIN was asked for carry on.
+      // Files held back while the PIN was asked for carry on, and so do any left from the last visit.
       pump();
+      restore();
     } catch (err) {
       const code = err instanceof ApiError ? err.code : 'error';
       if (!askForPin(err)) {
@@ -342,7 +353,7 @@
     const allowed = s.allowVideo ? [...IMAGE_TYPES, ...VIDEO_TYPES] : IMAGE_TYPES;
     for (const file of pendingFiles) {
       const mime = mimeOf(file);
-      const job: Job = { key: ++jobKey, file, status: 'waiting', progress: 0, reconnects: 0 };
+      const job: Job = { key: ++jobKey, file, status: 'waiting', progress: 0, reconnects: 0, uploader: uploader.trim() || null };
       const left = limits;
       const before = jobs.find((j) => !j.deleted && sameFile(j.file, file));
       if (before?.status === 'error' && before.canRetry) {
@@ -365,9 +376,73 @@
         job.status = 'error';
         job.error = `Larger than ${s.maxFileMB} MB`;
       }
+      if (job.status === 'waiting') keep(job);
       jobs.push(job);
     }
     pendingFiles = [];
+    sheetOpen = true;
+    pump();
+  }
+
+  /** Keeps a picked file in this browser, so it still gets sent if the page is reloaded or discarded first. */
+  function keep(job: Job) {
+    job.qid = newQueueId();
+    const f = job.file;
+    queue.add({
+      id: job.qid,
+      token,
+      name: f.name,
+      type: f.type,
+      lastModified: f.lastModified,
+      uploader: job.uploader,
+      blob: f,
+      prepared: false,
+      added: Date.now(),
+    });
+  }
+
+  /** Stops keeping a file once it's sent, refused, or cleared from the list. */
+  function forget(job: Job) {
+    if (!job.qid) return;
+    queue.remove(job.qid);
+    job.qid = undefined;
+  }
+
+  /** Records how far a kept file got. The copy with location removed replaces the original, which is no longer needed. */
+  function track(job: Job, state: UploadState) {
+    if (!job.qid) return;
+    const change: Parameters<typeof queue.update>[1] = { slot: state.slot, fileId: state.fileId };
+    if (state.prepared) {
+      change.prepared = true;
+      if (state.prepared !== job.file) change.blob = state.prepared;
+    }
+    queue.update(job.qid, change);
+  }
+
+  let restored = false;
+  let gone = false;
+  let releaseQueue: (() => void) | null = null;
+
+  /** Takes back up the uploads this browser hadn't finished for this event when the page last closed. */
+  async function restore() {
+    if (restored) return;
+    restored = true;
+    releaseQueue = await claimQueue(token);
+    // Another tab of this event is already sending them.
+    if (!releaseQueue) return;
+    if (gone) return releaseQueue();
+    const kept = await queue.list(token);
+    let added = 0;
+    for (const q of kept) {
+      if (jobs.some((j) => j.qid === q.id)) continue;
+      const { file, prepared, slot, fileId } = fromQueued(q);
+      const job: Job = { key: ++jobKey, file, status: 'waiting', progress: 0, reconnects: 0, uploader: q.uploader, qid: q.id, serverCounted: !!slot };
+      progressOf.set(job.key, { prepared, slot, fileId });
+      jobs.push(job);
+      added++;
+    }
+    if (!added) return;
+    resumed = added;
     sheetOpen = true;
     pump();
   }
@@ -400,11 +475,17 @@
       const item = await uploadFile(
         api,
         job.file,
-        { uploader: uploader.trim() || null, stripLocation: event.settings.stripLocation, onWait: (w) => (job.paused = w) },
+        {
+          uploader: job.uploader,
+          stripLocation: event.settings.stripLocation,
+          onWait: (w) => (job.paused = w),
+          onState: (s) => track(job, s),
+        },
         (p) => (job.progress = p),
         state,
       );
       progressOf.delete(job.key);
+      forget(job);
       job.status = 'done';
       job.progress = 1;
       job.item = item;
@@ -428,6 +509,7 @@
       }
       progressOf.delete(job.key);
       if (err instanceof ApiError && err.code === 'duplicate') {
+        forget(job);
         job.status = 'done';
         job.progress = 1;
         job.duplicate = true;
@@ -441,6 +523,8 @@
             ? err.message
             : 'Upload failed';
       job.canRetry = canRetry(err);
+      // A refused file won't go through later either. One that can be retried stays kept until it's sent or cleared.
+      if (!job.canRetry) forget(job);
       // Nothing else can be saved either, so don't make every queued file fail one by one.
       if (err instanceof ApiError && err.code === 'storage_full') {
         for (const j of jobs) {
@@ -503,8 +587,10 @@
         event.usage.bytes += j.file.size;
       }
     }
+    for (const j of jobs) if (!busy(j)) forget(j);
     jobs = jobs.filter(busy);
     showDone = false;
+    resumed = 0;
     if (!jobs.length) sheetOpen = false;
   }
 
@@ -617,6 +703,8 @@
     document.addEventListener('visibilitychange', reconnect);
   });
   onDestroy(() => {
+    gone = true;
+    releaseQueue?.();
     clearInterval(poll);
     removeEventListener('online', reconnect);
     document.removeEventListener('visibilitychange', reconnect);
@@ -802,10 +890,16 @@
         <button class="link" onclick={() => (sheetOpen = false)}>Hide</button>
       </div>
       <div class="bar"><span style="width: {overall * 100}%"></span></div>
+      {#if resumed}
+        <p class="hint small muted">{plural(resumed, 'upload')} from your last visit {resumed === 1 ? 'is' : 'are'} carrying on.</p>
+      {/if}
       {#if busyCount}
         <p class="hint small muted">
-          {sizeLabel(Math.ceil((totalBytes - sentBytes) / 1024 / 1024))} to go. Keep SnapWall open until it’s done. If you leave, uploads pause and
-          carry on when you’re back.{install.ios ? ' You can add more while these upload.' : ''}
+          {sizeLabel(Math.ceil((totalBytes - sentBytes) / 1024 / 1024))} to go. Keep SnapWall open with the screen on until it’s done. If you
+          lock your phone or leave, uploads pause and carry on when you’re back. If SnapWall closes, open this event again on this device to
+          finish them.{install.ios
+            ? ' You can add more while these upload.'
+            : ''}
         </p>
       {/if}
       <ul class="jobs">

@@ -166,22 +166,37 @@ export interface UploadState {
 export async function uploadFile(
   api: GuestApi,
   file: File,
-  opts: { uploader: string | null; stripLocation: boolean; onWait?: (waiting: boolean) => void },
+  opts: {
+    uploader: string | null;
+    stripLocation: boolean;
+    onWait?: (waiting: boolean) => void;
+    /** Called each time `state` moves on, so the page can keep it somewhere that outlasts a reload. */
+    onState?: (state: UploadState) => void;
+  },
   onProgress: (fraction: number) => void,
   state: UploadState = {},
 ): Promise<MediaItem> {
   const mime = mimeOf(file);
-  const prepared = (state.prepared ??= opts.stripLocation ? await stripMetadata(file, mime) : file);
+  if (!state.prepared) {
+    state.prepared = opts.stripLocation ? await stripMetadata(file, mime) : file;
+    opts.onState?.(state);
+  }
+  const prepared = state.prepared;
   const resume = !!state.slot;
-  const slot = (state.slot ??= await whileBusy(
-    () => api.startUpload({ name: file.name, size: prepared.size, mime, uploader: opts.uploader }),
-    opts.onWait,
-  ));
+  if (!state.slot) {
+    state.slot = await whileBusy(() => api.startUpload({ name: file.name, size: prepared.size, mime, uploader: opts.uploader }), opts.onWait);
+    opts.onState?.(state);
+  }
+  const slot = state.slot;
   try {
-    state.fileId ??= await sendToDrive(slot.uploadUrl, prepared, mime, onProgress, resume);
+    if (!state.fileId) {
+      state.fileId = await sendToDrive(slot.uploadUrl, prepared, mime, onProgress, resume);
+      opts.onState?.(state);
+    }
   } catch (err) {
     if (!(err instanceof ApiError && err.code === 'upload_expired')) throw err;
     state.slot = undefined;
+    opts.onState?.(state);
     // Google keeps a session for a week. One kept from an earlier try that ran out is swapped for a new one.
     if (resume) return uploadFile(api, file, opts, onProgress, state);
     throw err;

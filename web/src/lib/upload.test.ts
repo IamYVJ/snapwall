@@ -172,3 +172,26 @@ test('a kept session that ran out starts a new one', async () => {
   expect(api.startUpload).toHaveBeenCalledTimes(1);
   expect(api.completeUpload).toHaveBeenLastCalledWith('u1', 'drive-file');
 });
+
+test('reports each step, so it can be kept and carried on after a reload', async () => {
+  const api = fakeApi();
+  const steps: string[] = [];
+  replies = [{ status: 200, body: { id: 'drive-file' } }];
+  const onState = (s: { prepared?: File; slot?: { uploadId: string }; fileId?: string }) =>
+    steps.push([s.prepared ? 'prepared' : '', s.slot?.uploadId ?? '', s.fileId ?? ''].join('|'));
+  const p = uploadFile(api, file, { uploader: null, stripLocation: false, onState }, () => undefined);
+  await vi.runAllTimersAsync();
+  expect(await p).toBe(ITEM);
+  expect(steps).toEqual(['prepared||', 'prepared|u1|', 'prepared|u1|drive-file']);
+});
+
+test('kept state from a reload whose file already reached Drive only finishes the upload', async () => {
+  const api = fakeApi();
+  const state = { prepared: file, slot: { uploadId: 'kept', uploadUrl: 'https://www.googleapis.com/upload/kept' }, fileId: 'drive-file' };
+  const p = uploadFile(api, file, { uploader: null, stripLocation: false }, () => undefined, state);
+  await vi.runAllTimersAsync();
+  expect(await p).toBe(ITEM);
+  expect(puts).toHaveLength(0);
+  expect(api.startUpload).not.toHaveBeenCalled();
+  expect(api.completeUpload).toHaveBeenCalledWith('kept', 'drive-file');
+});
