@@ -10,10 +10,15 @@
     index = $bindable<number | null>(null),
     ondelete,
     more = null,
+    isFavourite,
+    onfavourite,
   }: {
     items: MediaItem[];
     index?: number | null;
     ondelete?: (item: MediaItem) => void;
+    /** Whether this device has the item among its favourites, with onfavourite to add or take it away. */
+    isFavourite?: (item: MediaItem) => boolean;
+    onfavourite?: (item: MediaItem) => void;
     /** Loads the wall's next page, for going on past the last photo loaded so far. Null once there's none left. */
     more?: (() => Promise<void>) | null;
   } = $props();
@@ -313,6 +318,18 @@
         {#if item.uploader}<strong>{item.uploader}</strong>{' · '}{/if}{timeAgo(item.createdAt)}
       </span>
       <span class="spacer"></span>
+      {#if onfavourite}
+        {@const fav = !!isFavourite?.(item)}
+        <button
+          class="icon-btn"
+          class:fav
+          onclick={() => onfavourite(item)}
+          aria-label={fav ? 'Remove from favourites' : 'Add to favourites'}
+          aria-pressed={fav}
+        >
+          <Icon name={fav ? 'heartFilled' : 'heart'} />
+        </button>
+      {/if}
       {#if canDelete}
         <button class="icon-btn" onclick={() => ondelete!(item)} aria-label="Delete your upload"><Icon name="trash" /></button>
       {/if}
@@ -420,6 +437,9 @@
   }
   .icon-btn:hover {
     background: rgba(255, 255, 255, 0.16);
+  }
+  .icon-btn.fav {
+    color: #ff6b6b;
   }
   .stage {
     position: relative;

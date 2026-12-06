@@ -5,17 +5,37 @@
     guests,
     value,
     onchange,
-  }: { guests: GuestCount[]; value: string | null; onchange: (name: string | null) => void } = $props();
+    favourites = 0,
+    showingFavourites = false,
+    onfavourites,
+  }: {
+    guests: GuestCount[];
+    value: string | null;
+    onchange: (name: string | null) => void;
+    /** How many this device has favourited: with any, a Favourites choice joins the guests. */
+    favourites?: number;
+    showingFavourites?: boolean;
+    onfavourites?: (on: boolean) => void;
+  } = $props();
 
   // Keep the chosen guest listed even if their uploads were just hidden or removed.
   const shown = $derived(value && !guests.some((g) => g.name === value) ? [{ name: value, count: 0 }, ...guests] : guests);
 </script>
 
-{#if shown.length > 1 || value}
+{#if shown.length > 1 || value || favourites || showingFavourites}
   <div class="guests" role="group" aria-label="Show uploads by">
-    <button class:on={!value} aria-pressed={!value} onclick={() => onchange(null)}>Everyone</button>
+    <button class:on={!value && !showingFavourites} aria-pressed={!value && !showingFavourites} onclick={() => onchange(null)}>Everyone</button>
+    {#if favourites || showingFavourites}
+      <button class:on={showingFavourites} aria-pressed={showingFavourites} onclick={() => onfavourites?.(!showingFavourites)}>
+        Favourites{#if favourites}<span class="n">{favourites}</span>{/if}
+      </button>
+    {/if}
     {#each shown as g (g.name)}
-      <button class:on={value === g.name} aria-pressed={value === g.name} onclick={() => onchange(value === g.name ? null : g.name)}>
+      <button
+        class:on={value === g.name && !showingFavourites}
+        aria-pressed={value === g.name && !showingFavourites}
+        onclick={() => onchange(value === g.name && !showingFavourites ? null : g.name)}
+      >
         {g.name}{#if g.count}<span class="n">{g.count}</span>{/if}
       </button>
     {/each}

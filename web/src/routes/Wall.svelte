@@ -13,6 +13,7 @@
   import { formatDate, plural, saveBlob, sizeLabel } from '../lib/format';
   import { saved } from '../lib/saved.svelte';
   import { shared } from '../lib/shared';
+  import { favouritesKey, readFavourites, toggled, writeFavourites } from '../lib/favourites';
   import { install } from '../lib/install.svelte';
   import { href } from '../lib/router.svelte';
   import { hold } from '../lib/activity';
@@ -93,7 +94,15 @@
   let matches = $state<MediaItem[] | null>(null);
   let findMe = $state<FindMe>();
   let findProgress = $state<{ done: number; total: number } | null>(null);
-  const shown = $derived(matches ?? items);
+  /** This device's favourites for the event, private to the guest. */
+  let favourites = $state(new Set<string>());
+  /**
+   * The wall narrowed to the favourites, from every page of it, or null for the whole wall. Worked out once when chosen,
+   * so one unfavourited while looking through them stays put until the guest goes back.
+   */
+  let faves = $state<MediaItem[] | null>(null);
+  let findingFaves = $state(false);
+  const shown = $derived(matches ?? faves ?? items);
 
   let jobs = $state<Job[]>([]);
   let sheetOpen = $state(false);
@@ -189,6 +198,7 @@
   async function load() {
     try {
       event = await api.event();
+      favourites = readFavourites(event.id);
       phase = 'ready';
       if (event.settings.guestView) {
         const [page, g] = await Promise.all([api.media(), api.guests().catch(() => [])]);
@@ -265,6 +275,45 @@
     return more;
   }
 
+  function toggleFavourite(item: MediaItem) {
+    if (!event) return;
+    favourites = toggled(favourites, item.id);
+    writeFavourites(event.id, favourites);
+  }
+
+  async function showFavourites(on: boolean) {
+    open = null;
+    selected = new Set();
+    if (!on) {
+      faves = null;
+      return;
+    }
+    if (by) await showGuest(null);
+    faves = items.filter((i) => favourites.has(i.id));
+    window.scrollTo({ top: 0 });
+    if (!next) return;
+    // Some may be further down than has loaded yet.
+    findingFaves = true;
+    try {
+      const all = await allMedia();
+      if (faves) faves = all.filter((i) => favourites.has(i.id));
+    } catch {
+      /* shows those found so far */
+    } finally {
+      findingFaves = false;
+    }
+  }
+
+  function pickGuest(name: string | null) {
+    faves = null;
+    if (name !== by) showGuest(name);
+  }
+
+  // Favourited in another tab of this event.
+  function favouritesChanged(e: StorageEvent) {
+    if (event && e.key === favouritesKey(event.id)) favourites = readFavourites(event.id);
+  }
+
   async function showGuest(name: string | null) {
     by = name;
     items = [];
@@ -302,6 +351,8 @@
       return;
     }
     if (!found) findMe?.stop();
+    // Find me looks through the whole wall, so its matches replace the favourites view rather than sit on top of it.
+    if (found) faves = null;
     matches = found;
     open = null;
     selected = new Set();
@@ -567,6 +618,7 @@
     }
     items = items.filter((i) => i.id !== item.id);
     if (matches) matches = matches.filter((i) => i.id !== item.id);
+    if (faves) faves = faves.filter((i) => i.id !== item.id);
     if (event && wasShown) event.count = Math.max(0, event.count - 1);
     const job = jobs.find((j) => j.item?.id === item.id && !j.deleted);
     if (job) job.deleted = true;
@@ -614,7 +666,7 @@
 
   /** Select all is offered for one guest's photos or Find me's: a set worth taking whole, unlike the entire wall. */
   const narrowed = $derived(!!matches || !!by);
-  const allSelected = $derived(!next && shown.some((i) => i.download) && shown.every((i) => !i.download || selected.has(i.id)));
+  const allSelected = $derived((!next || !!faves) && shown.some((i) => i.download) && shown.every((i) => !i.download || selected.has(i.id)));
   let gathering = $state(false);
 
   async function selectAll() {
@@ -626,7 +678,7 @@
     gathering = true;
     try {
       // A guest's photos come a page at a time, so the rest load first.
-      while (!matches && next && by === want) await loadMore();
+      while (!matches && !faves && next && by === want) await loadMore();
     } catch {
       /* selects what has loaded */
     } finally {
@@ -702,7 +754,7 @@
   });
 
   $effect(() => {
-    if (!sentinel || matches) return;
+    if (!sentinel || matches || faves) return;
     const io = new IntersectionObserver((entries) => entries[0].isIntersecting && loadMore(), { rootMargin: '800px' });
     io.observe(sentinel);
     return () => io.disconnect();
@@ -711,6 +763,7 @@
   onMount(() => {
     load();
     addEventListener('online', reconnect);
+    addEventListener('storage', favouritesChanged);
     document.addEventListener('visibilitychange', reconnect);
   });
   onDestroy(() => {
@@ -718,6 +771,7 @@
     releaseQueue?.();
     clearInterval(poll);
     removeEventListener('online', reconnect);
+    removeEventListener('storage', favouritesChanged);
     document.removeEventListener('visibilitychange', reconnect);
   });
 
@@ -848,11 +902,33 @@
           {/if}
         </div>
       {:else}
-        <GuestFilter {guests} value={by} onchange={showGuest} />
+        <GuestFilter
+          {guests}
+          value={by}
+          onchange={pickGuest}
+          favourites={favourites.size}
+          showingFavourites={!!faves}
+          onfavourites={showFavourites}
+        />
       {/if}
       {#if shown.length}
-        <MediaGrid items={shown} onopen={(i) => (open = driveOff ? null : i)} {selecting} {selected} ontoggle={toggle} names {driveOff} />
-        {#if !matches}<div bind:this={sentinel} class="sentinel">{#if loadingMore}<div class="spinner"></div>{/if}</div>{/if}
+        <MediaGrid
+          items={shown}
+          onopen={(i) => (open = driveOff ? null : i)}
+          {selecting}
+          {selected}
+          ontoggle={toggle}
+          names
+          {driveOff}
+          {favourites}
+        />
+        {#if !matches && !faves}<div bind:this={sentinel} class="sentinel">{#if loadingMore}<div class="spinner"></div>{/if}</div>{/if}
+        {#if faves && findingFaves}<div class="sentinel"><div class="spinner"></div></div>{/if}
+      {:else if faves}
+        <div class="empty">
+          {#if findingFaves}<div class="spinner"></div>{:else}<p class="title italic muted">No favourites yet.</p>
+            <p class="muted small">Tap the heart on a photo to keep it here. Only you can see your favourites.</p>{/if}
+        </div>
       {:else}
         <div class="empty">
           <p class="title italic muted">The wall is empty.</p>
@@ -981,7 +1057,14 @@
     {/if}
   </nav>
 
-  <Lightbox items={shown} bind:index={open} more={!matches && next ? loadMore : null} ondelete={event.settings.guestDelete ? removeMine : undefined} />
+  <Lightbox
+    items={shown}
+    bind:index={open}
+    more={!matches && !faves && next ? loadMore : null}
+    ondelete={event.settings.guestDelete ? removeMine : undefined}
+    isFavourite={(i) => favourites.has(i.id)}
+    onfavourite={toggleFavourite}
+  />
 
   {#if event.settings.faceSearch}
     <FindMe bind:this={findMe} bind:open={findOpen} bind:progress={findProgress} list={allMedia} onmatches={showMatches} />

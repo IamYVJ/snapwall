@@ -13,6 +13,7 @@
     actions,
     names = false,
     driveOff = false,
+    favourites,
   }: {
     items: MediaItem[];
     onopen: (index: number) => void;
@@ -24,6 +25,8 @@
     names?: boolean;
     /** The host's Google Drive is disconnected: no preview can load, so none is asked for. */
     driveOff?: boolean;
+    /** IDs this device has favourited, marked with a heart. */
+    favourites?: Set<string>;
   } = $props();
 
   let failed = $state<Record<string, boolean>>({});
@@ -100,6 +103,9 @@
         {/if}
         {#if isVideo(item.mime) && !failed[item.id] && !driveOff}
           <span class="badge"><Icon name="play" size={14} /></span>
+        {/if}
+        {#if favourites?.has(item.id)}
+          <span class="fav" aria-label="Favourite"><Icon name="heartFilled" size={14} /></span>
         {/if}
         {#if names && item.uploader}
           <span class="who">{item.uploader}</span>
@@ -218,6 +224,18 @@
       font-size: 13px;
       padding: 28px 46px 9px 11px;
     }
+  }
+  .fav {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: rgba(0, 0, 0, 0.45);
+    color: #ff6b6b;
   }
   .check {
     position: absolute;
