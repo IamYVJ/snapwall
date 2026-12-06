@@ -8,6 +8,12 @@
   "launch_handler": { "client_mode": ["navigate-existing", "auto"] },
   "background_color": "#faf9f7",
   "theme_color": "#faf9f7",
+  "share_target": {
+    "action": "./share",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": { "files": [{ "name": "media", "accept": ["image/*", "video/*"] }] }
+  },
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },

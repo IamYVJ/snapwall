@@ -12,6 +12,7 @@
   import { ApiError, guestApi } from '../lib/api';
   import { formatDate, plural, saveBlob, sizeLabel } from '../lib/format';
   import { saved } from '../lib/saved.svelte';
+  import { shared } from '../lib/shared';
   import { install } from '../lib/install.svelte';
   import { href } from '../lib/router.svelte';
   import { hold } from '../lib/activity';
@@ -198,9 +199,10 @@
         clearInterval(poll);
         poll = setInterval(refresh, 20_000);
       }
-      // Files held back while the PIN was asked for carry on, and so do any left from the last visit.
+      // Files held back while the PIN was asked for carry on, and so do any left from the last visit. Then any shared
+      // to SnapWall from another app for this event join them.
       pump();
-      restore();
+      restore().finally(takeShared);
     } catch (err) {
       const code = err instanceof ApiError ? err.code : 'error';
       if (!askForPin(err)) {
@@ -445,6 +447,15 @@
     resumed = added;
     sheetOpen = true;
     pump();
+  }
+
+  /** Photos and videos shared to SnapWall from another app and meant for this event, added as if picked here. */
+  async function takeShared() {
+    const files = await shared.take(token);
+    if (!files.length || gone || !event?.settings.uploadsOpen) return;
+    pendingFiles = [...pendingFiles, ...files];
+    if (needsName()) askName = true;
+    else enqueue();
   }
 
   function pump() {

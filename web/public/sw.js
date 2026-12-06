@@ -13,9 +13,53 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// Photos and videos shared to SnapWall from another app (the manifest's share_target, Android only) arrive as a POST
+// to ./share. They're kept in IndexedDB for the page, which then asks which event they're for. The database matches
+// src/lib/shared.ts: change them together.
+const SHARE_DB = 'snapwall-shared';
+const SHARE_STORE = 'shared';
+
+function keepShared(files) {
+  return new Promise((resolve) => {
+    const open = indexedDB.open(SHARE_DB, 1);
+    open.onupgradeneeded = () => open.result.createObjectStore(SHARE_STORE, { keyPath: 'id' });
+    open.onerror = open.onblocked = () => resolve();
+    open.onsuccess = () => {
+      const db = open.result;
+      try {
+        const tx = db.transaction(SHARE_STORE, 'readwrite');
+        // One share at a time: a newer one replaces any never added to an event.
+        tx.objectStore(SHARE_STORE).put({ id: 'pending', files, at: Date.now() });
+        tx.oncomplete = tx.onerror = tx.onabort = () => {
+          db.close();
+          resolve();
+        };
+      } catch {
+        db.close();
+        resolve();
+      }
+    };
+  });
+}
+
+async function receiveShare(req) {
+  try {
+    const form = await req.formData();
+    const files = form.getAll('media').filter((f) => f instanceof File && f.size > 0);
+    if (files.length) await keepShared(files);
+  } catch {
+    // Nothing kept: the share page says nothing arrived.
+  }
+  return Response.redirect(new URL('./#/share', self.registration.scope).href, 303);
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = new URL(req.url);
+  if (req.method === 'POST' && url.href.split(/[?#]/)[0] === new URL('./share', self.registration.scope).href) {
+    event.respondWith(receiveShare(req));
+    return;
+  }
   if (req.method !== 'GET' || url.origin !== location.origin) return;
 
   if (req.mode === 'navigate') {
