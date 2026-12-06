@@ -6,9 +6,14 @@ function parse(): string[] {
 
 export const router = $state({ parts: parse() });
 
+/** The page shown before this one in this visit, or null on the first page, so a page can tell where Back leads. */
+let previous: string | null = null;
+export const previousPage = () => previous;
+
 /** Pages without a title of their own would otherwise keep the last page's, such as an event name. */
 function navigate() {
   document.title = 'SnapWall';
+  previous = router.parts.join('/');
   router.parts = parse();
 }
 

@@ -4,16 +4,18 @@
  * reloading the page.
  */
 let holds = 0;
+/** Pages that only want the screen on, such as the slideshow: no question on leaving, and updates still reload. */
+let awake = 0;
 let lock: WakeLockSentinel | null = null;
 let asking = false;
 
 async function wake() {
-  if (!holds || lock || asking || document.visibilityState !== 'visible' || !('wakeLock' in navigator)) return;
+  if (!(holds + awake) || lock || asking || document.visibilityState !== 'visible' || !('wakeLock' in navigator)) return;
   asking = true;
   try {
     lock = await navigator.wakeLock.request('screen');
     lock.addEventListener('release', () => (lock = null));
-    if (!holds) sleep();
+    if (!(holds + awake)) sleep();
   } catch {
     /* not allowed, such as in low-power mode */
   } finally {
@@ -43,8 +45,20 @@ export function hold(): () => void {
     released = true;
     if (--holds === 0) {
       removeEventListener('beforeunload', leaving);
-      sleep();
+      if (!awake) sleep();
     }
+  };
+}
+
+/** Keeps the screen on, where the browser allows it, until the returned function is called. */
+export function keepAwake(): () => void {
+  awake++;
+  wake();
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (--awake === 0 && !holds) sleep();
   };
 }
 

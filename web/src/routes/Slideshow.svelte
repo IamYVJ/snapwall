@@ -1,10 +1,12 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import type { MediaItem, PublicEvent } from '../../../shared/types';
+  import Icon from '../components/Icon.svelte';
   import QR from '../components/QR.svelte';
+  import { keepAwake } from '../lib/activity';
   import { ApiError, guestApi } from '../lib/api';
   import { isVideo } from '../lib/format';
-  import { pageUrl } from '../lib/router.svelte';
+  import { go, pageUrl, previousPage } from '../lib/router.svelte';
 
   let { token }: { token: string } = $props();
 
@@ -46,8 +48,12 @@
     const i = nextId ? photos.findIndex((p) => p.id === nextId) : -1;
     index = i >= 0 ? i : (index + 1) % photos.length;
     shownAt = Date.now();
-    // Warm the next image so the crossfade never shows a blank frame.
-    const upcoming = photos[(index + 1) % photos.length];
+    warm();
+  }
+
+  /** Loads the next photo early, so the change never shows a blank frame. */
+  function warm() {
+    const upcoming = photos.length > 1 ? photos[(index + 1) % photos.length] : null;
     if (upcoming) new Image().src = upcoming.full;
   }
 
@@ -217,6 +223,7 @@
       // The newest page starts the show at once; the rest of the wall follows in the background.
       const first = await api.media();
       items = first.items;
+      warm();
       startTimer();
       void listen();
       if (first.next) void reloadAll();
@@ -240,32 +247,70 @@
     checking = false;
   }
 
+  // A show runs for hours, so the screen stays on while it's open.
+  const wakeful = keepAwake();
+
   onMount(start);
 
   onDestroy(() => {
     clearInterval(timer);
     clearInterval(reloadTimer);
+    clearTimeout(hideTimer);
     live.abort();
+    wakeful();
   });
+
+  // Not every browser can go full screen; iPhones can't for a page, so the button isn't offered there.
+  const canFullscreen = !!document.fullscreenEnabled;
+  let isFullscreen = $state(!!document.fullscreenElement);
 
   function fullscreen() {
     if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => undefined);
-    else document.exitFullscreen?.();
+    else document.exitFullscreen?.().catch(() => undefined);
   }
 
   /** Double-click or F anywhere on the show, photo included, but not while typing or clicking in the PIN form. */
   const onShow = (e: Event) => !(e.target as Element | null)?.closest?.('form');
+
+  function onkey(e: KeyboardEvent) {
+    if (!onShow(e) || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key.toLowerCase() === 'f') fullscreen();
+  }
+
+  /**
+   * Buttons to leave and to go full screen, shown for a few seconds when the mouse moves or the screen is tapped, then
+   * out of the way again. Leaving needs one: an app on an iPhone's home screen has no back button or gesture.
+   */
+  let controls = $state(false);
+  let hideTimer: ReturnType<typeof setTimeout> | undefined;
+  function poke(e: PointerEvent) {
+    if (e.pointerType === 'mouse' && e.type === 'pointermove' && !e.movementX && !e.movementY) return;
+    controls = true;
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => (controls = false), 3000);
+  }
+
+  /** Back to the wall: the way it came when it came from there, otherwise straight to it. */
+  function leave() {
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => undefined);
+    if (previousPage() === `e/${token}`) history.back();
+    else go(`e/${token}`);
+  }
 </script>
+
+<svelte:window onkeydown={onkey} />
+<svelte:document onfullscreenchange={() => (isFullscreen = !!document.fullscreenElement)} />
 
 <svelte:head><title>{event ? `${event.name} · Slideshow` : 'Slideshow'}</title></svelte:head>
 
 <div
   class="show"
   class:asking={askPin}
-  role="button"
-  tabindex="0"
+  class:controls
+  role="presentation"
   ondblclick={(e) => onShow(e) && fullscreen()}
-  onkeydown={(e) => onShow(e) && e.key === 'f' && fullscreen()}
+  onpointermove={poke}
+  onpointerdown={poke}
 >
   {#if error}
     <p class="msg">{error}</p>
@@ -296,6 +341,15 @@
     </div>
   {/if}
 
+  <nav class="bar" class:shown={controls || !!error} aria-label="Slideshow">
+    <button class="ctl" onclick={leave} aria-label="Back to the wall"><Icon name="left" /></button>
+    {#if canFullscreen}
+      <button class="ctl" onclick={fullscreen} aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}>
+        <Icon name={isFullscreen ? 'shrink' : 'expand'} />
+      </button>
+    {/if}
+  </nav>
+
   {#if event && !error && !askPin}
     <aside class="corner">
       <div class="qrwrap"><QR value={guestUrl} label="Scan to add photos" /></div>
@@ -316,6 +370,44 @@
     overflow: hidden;
     cursor: none;
     outline: none;
+    /* A pinch would zoom the page and leave it zoomed, the name and QR code off screen, until zoomed back by hand. */
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .show.controls {
+    cursor: auto;
+  }
+  .bar {
+    position: absolute;
+    z-index: 2;
+    top: max(16px, env(safe-area-inset-top));
+    left: max(16px, env(safe-area-inset-left));
+    right: max(16px, env(safe-area-inset-right));
+    display: flex;
+    justify-content: space-between;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.3s ease;
+  }
+  .bar.shown {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .ctl {
+    width: 48px;
+    height: 48px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    border: 0;
+    background: rgba(10, 10, 10, 0.55);
+    backdrop-filter: blur(12px);
+    color: inherit;
+    cursor: pointer;
+  }
+  .ctl:hover {
+    background: rgba(40, 40, 40, 0.75);
   }
   .slide {
     position: absolute;
