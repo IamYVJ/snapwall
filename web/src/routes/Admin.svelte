@@ -754,7 +754,7 @@
     </section>
   </div>
 
-  <Lightbox {items} bind:index={open} />
+  <Lightbox {items} bind:index={open} more={next ? loadMore : null} />
 
   <Modal bind:open={zipOpen} title="Download all">
     {#if zipPhase === 'idle'}

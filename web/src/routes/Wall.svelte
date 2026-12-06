@@ -981,7 +981,7 @@
     {/if}
   </nav>
 
-  <Lightbox items={shown} bind:index={open} ondelete={event.settings.guestDelete ? removeMine : undefined} />
+  <Lightbox items={shown} bind:index={open} more={!matches && next ? loadMore : null} ondelete={event.settings.guestDelete ? removeMine : undefined} />
 
   {#if event.settings.faceSearch}
     <FindMe bind:this={findMe} bind:open={findOpen} bind:progress={findProgress} list={allMedia} onmatches={showMatches} />
