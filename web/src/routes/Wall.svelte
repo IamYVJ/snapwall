@@ -18,7 +18,7 @@
   import { href } from '../lib/router.svelte';
   import { hold } from '../lib/activity';
   import { claimQueue, fromQueued, newQueueId, queue } from '../lib/queue';
-  import { canRetry, mimeOf, retriesItself, uploadFile, type UploadState } from '../lib/upload';
+  import { canRetry, mimeOf, retriesItself, startsOver, uploadFile, type UploadState } from '../lib/upload';
   import { collectMedia, zipFiles, zipMedia, type ZipProgress } from '../lib/zip';
 
   let { token }: { token: string } = $props();
@@ -569,8 +569,8 @@
         setTimeout(reconnect, RECONNECT_MS);
         return;
       }
-      progressOf.delete(job.key);
       if (err instanceof ApiError && err.code === 'duplicate') {
+        progressOf.delete(job.key);
         forget(job);
         job.status = 'done';
         job.progress = 1;
@@ -585,8 +585,17 @@
             ? err.message
             : 'Upload failed';
       job.canRetry = canRetry(err);
-      // A refused file won't go through later either. One that can be retried stays kept until it's sent or cleared.
-      if (!job.canRetry) forget(job);
+      // A refused file won't go through later either. One that can be retried stays kept until it's sent or cleared,
+      // with how far it got, so Retry carries on from there. A Drive session that's no use is dropped, to start over.
+      if (!job.canRetry) {
+        progressOf.delete(job.key);
+        forget(job);
+      } else if (startsOver(err)) {
+        state.slot = undefined;
+        state.fileId = undefined;
+        track(job, state);
+        job.progress = 0;
+      }
       // Nothing else can be saved either, so don't make every queued file fail one by one.
       if (err instanceof ApiError && err.code === 'storage_full') {
         for (const j of jobs) {
@@ -650,7 +659,11 @@
         event.usage.bytes += j.file.size;
       }
     }
-    for (const j of jobs) if (!busy(j)) forget(j);
+    for (const j of jobs) {
+      if (busy(j)) continue;
+      forget(j);
+      progressOf.delete(j.key);
+    }
     jobs = jobs.filter(busy);
     showDone = false;
     resumed = 0;

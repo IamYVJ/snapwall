@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { MediaItem } from '../../../shared/types';
 import { ApiError, type GuestApi } from './api';
-import { BUSY_DELAYS_MS, canRetry, uploadFile } from './upload';
+import { BUSY_DELAYS_MS, canRetry, startsOver, uploadFile } from './upload';
 
 interface Reply {
   status: number;
@@ -140,6 +140,22 @@ test('other refusals fail without retrying', async () => {
   expect(puts).toHaveLength(1);
   expect(canRetry(new ApiError(403, 'guest_limit', ''))).toBe(false);
   expect(canRetry(new TypeError('network'))).toBe(true);
+  // Drive turned the bytes away, so the guest can try again, but in a new Drive session.
+  expect(canRetry(err)).toBe(true);
+  expect(startsOver(err)).toBe(true);
+});
+
+test('every failure but a refusal of the file itself can be retried', () => {
+  for (const code of ['drive_disconnected', 'server_error', 'uploads_closed', 'event_disabled', 'rate_limited', 'google_token_error']) {
+    expect(canRetry(new ApiError(500, code, ''))).toBe(true);
+    expect(startsOver(new ApiError(500, code, ''))).toBe(false);
+  }
+  for (const code of ['too_large', 'type_not_allowed', 'guest_limit', 'name_required']) {
+    expect(canRetry(new ApiError(400, code, ''))).toBe(false);
+  }
+  for (const code of ['upload_not_found', 'upload_mismatch', 'drive_not_found']) {
+    expect(startsOver(new ApiError(400, code, ''))).toBe(true);
+  }
 });
 
 test('a retry with the kept state carries on in the same Drive session', async () => {

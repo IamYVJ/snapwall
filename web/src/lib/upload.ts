@@ -209,7 +209,15 @@ export async function uploadFile(
 export const retriesItself = (err: unknown) =>
   err instanceof ApiError && ['offline', 'upload_failed', 'upload_expired', 'drive_rate_limited', 'drive_error'].includes(err.code);
 
-/** Errors worth a Retry button: connection trouble, a busy Drive, or a full one the host may clear. Not a refusal. */
-export const canRetry = (err: unknown) =>
-  !(err instanceof ApiError) ||
-  ['offline', 'upload_failed', 'upload_expired', 'drive_rate_limited', 'drive_error', 'storage_full'].includes(err.code);
+/**
+ * Failures where sending the same file again can't go any differently: too big, the wrong type, over the guest's
+ * limit, or sent without the name the event asks for. Everything else gets a Retry button, as the host may reconnect
+ * their Drive, free space or reopen uploads, and a server hiccup may pass.
+ */
+const REFUSED = ['too_large', 'type_not_allowed', 'guest_limit', 'name_required', 'duplicate'];
+
+export const canRetry = (err: unknown) => !(err instanceof ApiError) || !REFUSED.includes(err.code);
+
+/** Failures that mean the Drive session or the file sent to it is no use, so a retry starts the file over. */
+export const startsOver = (err: unknown) =>
+  err instanceof ApiError && ['drive_rejected', 'upload_not_found', 'upload_mismatch', 'bad_file_id', 'drive_not_found'].includes(err.code);
